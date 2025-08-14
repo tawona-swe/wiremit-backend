@@ -1,0 +1,51 @@
+version: '3.8'
+
+services:
+  # The Redis service
+  redis:
+    image: redis:6.2-alpine
+    restart: always
+    expose:
+      - "6379"
+    volumes:
+      - redis_data:/data
+
+  # The Django web application service
+  web:
+    build: .
+    command: python manage.py runserver 0.0.0.0:8000
+    volumes:
+      - .:/app
+    ports:
+      - "8000:8000"
+    depends_on:
+      - redis
+    environment:
+      - CELERY_BROKER_URL=redis://redis:6379/0
+
+  # The Celery worker service
+  celery_worker:
+    build: .
+    command: celery -A wiremit_backend worker -l info
+    volumes:
+      - .:/app
+    depends_on:
+      - web
+      - redis
+    environment:
+      - CELERY_BROKER_URL=redis://redis:6379/0
+
+  # The Celery beat scheduler service
+  celery_beat:
+    build: .
+    command: celery -A wiremit_backend beat -l info
+    volumes:
+      - .:/app
+    depends_on:
+      - web
+      - redis
+    environment:
+      - CELERY_BROKER_URL=redis://redis:6379/0
+
+volumes:
+  redis_data:
