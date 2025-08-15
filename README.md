@@ -1,6 +1,3 @@
-Here’s your README.md version, properly formatted for GitHub or similar:
-
-````markdown
 # Wiremit Backend Developer Technical Interview Project
 
 ## Project Overview
