@@ -1,5 +1,5 @@
 # forex/views.py
-from django.db.models import F
+from django.db.models import F, Max, Q
 from django.shortcuts import get_object_or_404
 from rest_framework import generics, status
 from rest_framework.response import Response
@@ -25,19 +25,33 @@ class LatestRatesView(generics.ListAPIView):
     API endpoint to get the latest aggregated forex rates.
     Requires authentication.
     """
-    queryset = Rate.objects.order_by(F('created_at').desc())
     serializer_class = RateSerializer
     permission_classes = [IsAuthenticated]
     pagination_class = StandardPagination
 
     def get_queryset(self):
-        # Filter for the most recent rate for each currency pair
-        latest_rates = Rate.objects.values('base_currency', 'target_currency').order_by(
-            'base_currency', 'target_currency', '-created_at'
-        ).distinct('base_currency', 'target_currency')
+        # This approach avoids using DISTINCT ON, which is not supported by some databases.
+        # It first finds the latest timestamp for each unique currency pair.
+        latest_timestamps = Rate.objects.values(
+            'base_currency', 'target_currency'
+        ).annotate(max_timestamp=Max('timestamp'))
 
-        latest_ids = [rate['id'] for rate in latest_rates]
-        return Rate.objects.filter(id__in=latest_ids).order_by('-created_at')
+        # It then builds a combined filter to select the full Rate objects
+        # that match the latest timestamp for each pair.
+        q_conditions = Q()
+        for item in latest_timestamps:
+            q_conditions |= Q(
+                base_currency=item['base_currency'],
+                target_currency=item['target_currency'],
+                timestamp=item['max_timestamp']
+            )
+
+        # If there are no rates, we return an empty queryset.
+        if not q_conditions:
+            return Rate.objects.none()
+
+        # Finally, we apply the combined filter and order the results.
+        return Rate.objects.filter(q_conditions).order_by('-timestamp')
 
 class HistoricalRatesView(generics.ListAPIView):
     """
@@ -50,11 +64,13 @@ class HistoricalRatesView(generics.ListAPIView):
     
     def get_queryset(self):
         date_str = self.request.query_params.get('date', None)
-        queryset = Rate.objects.order_by('-created_at')
+        # FIX: Change 'created_at' to 'timestamp'
+        queryset = Rate.objects.order_by('-timestamp')
         if date_str:
             try:
                 date = datetime.strptime(date_str, '%Y-%m-%d').date()
-                queryset = queryset.filter(created_at__date=date)
+                # FIX: Change 'created_at' to 'timestamp'
+                queryset = queryset.filter(timestamp__date=date)
             except ValueError:
                 # Handle invalid date format, return an empty queryset
                 return Rate.objects.none()
@@ -79,7 +95,8 @@ class SpecificCurrencyRateView(generics.RetrieveAPIView):
             latest_rate = Rate.objects.filter(
                 base_currency=base,
                 target_currency=target
-            ).order_by('-created_at').first()
+            # FIX: Change 'created_at' to 'timestamp'
+            ).order_by('-timestamp').first()
             
             if not latest_rate:
                 raise generics.Http404("No rates found for the specified currency pair.")
@@ -87,20 +104,3 @@ class SpecificCurrencyRateView(generics.RetrieveAPIView):
             return latest_rate
         
         raise generics.Http404("Invalid currency format. Expected format: USD-GBP")
-
-
-# forex/urls.py
-from django.urls import path
-from .views import (
-    SignUpView,
-    LatestRatesView,
-    HistoricalRatesView,
-    SpecificCurrencyRateView,
-)
-
-urlpatterns = [
-    path('signup/', SignUpView.as_view(), name='signup'),
-    path('rates/', LatestRatesView.as_view(), name='latest-rates'),
-    path('rates/<str:currency>/', SpecificCurrencyRateView.as_view(), name='specific-rate'),
-    path('historical/rates/', HistoricalRatesView.as_view(), name='historical-rates'),
-]
